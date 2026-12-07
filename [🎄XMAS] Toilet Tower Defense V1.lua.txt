@@ -1,0 +1,1132 @@
+-- 2K | TTD — FIXED RANDOM UNIT (กันเตะ) + EVENT XMAS + AFK + MATCH SETUP + REWARDS
+if getgenv().TwoK then pcall(getgenv().TwoK.Stop) end
+local Hub = { Running = true, Flags = {}, Conns = {}, Busy = false, CancelWalk = false,
+              Afk = { count = 0, last = 0, backend = "none" }, LastAfkTp = 0 }
+getgenv().TwoK = Hub
+
+local Players = game:GetService("Players")
+local LP = Players.LocalPlayer
+local PG = LP:WaitForChild("PlayerGui")
+local RS = game:GetService("ReplicatedStorage")
+local WS = workspace
+local PS = game:GetService("PathfindingService")
+local VU = game:GetService("VirtualUser")
+local UIS = game:GetService("UserInputService")
+local HS = game:GetService("HttpService")
+
+local VIM
+pcall(function() VIM = game:GetService("VirtualInputManager") end)
+local FW
+pcall(function() FW = require(RS:WaitForChild("MultiboxFramework", 15)) end)
+
+local UI = loadstring(game:HttpGet("https://ai.zeinstore.xyz/prism.luau"))()
+Hub.UI = UI
+
+-- ================= DEFAULTS =================
+local DEFAULTS = {
+    Difficulty = "Easy", Slot = 1, AutoDiff = true, AutoStart = true, AutoWalk = false,
+    AutoSkip = true, AutoCollect = true, WalkSpeed = 16, WalkTimeout = 90, MapName = nil,
+    AntiAFK = true, AfkInterval = 45, AfkUseCam = false, AfkAutoJoin = false, AfkReturn = false,
+    -- RANDOM UNIT (ปลอดภัย)
+    RandomUnit = false, RandomDelay = 3, RandomAvoidSame = true, RandomUseKey = false,
+    RandomSafe = true, RandomMaxPerWindow = 6, RandomWindow = 20, RandomPause = 10,
+    RandomLobbyEquip = false, RandomEquipDelay = 8,
+    SpeedAuto = true, WaveSpeed = "2x",
+    AutoClaimAll = true, ClaimInterval = 8,
+    ReplayRate = 4, ReplayGap = 0.5,
+    AutoSave = true, ConfigLocked = false, AutoLoad = true,
+    EventStage = "Easy", AutoEvent = false, EventAutoStart = true,
+    AutoPassClaim = true, AutoPassQuests = true, PassInterval = 25,
+}
+for k, v in pairs(DEFAULTS) do Hub.Flags[k] = v end
+
+-- ================= CONFIG =================
+local CONFIG_PATH = "2K_TTD_Config.json"
+local PERSIST_KEYS = {
+    "Difficulty", "Slot", "AutoDiff", "AutoStart", "AutoWalk", "AutoSkip", "AutoCollect",
+    "WalkSpeed", "MapName", "WalkTimeout",
+    "AntiAFK", "AfkInterval", "AfkUseCam", "AfkAutoJoin", "AfkReturn",
+    "RandomUnit", "RandomDelay", "RandomAvoidSame", "RandomUseKey", "RandomSafe",
+    "RandomMaxPerWindow", "RandomWindow", "RandomPause", "RandomLobbyEquip", "RandomEquipDelay",
+    "SpeedAuto", "WaveSpeed", "AutoClaimAll", "ClaimInterval",
+    "ReplayRate", "ReplayGap", "AutoSave", "ConfigLocked", "AutoLoad",
+    "EventStage", "AutoEvent", "EventAutoStart", "AutoPassClaim", "AutoPassQuests", "PassInterval",
+}
+
+local function notify(title, text, dur)
+    pcall(function() UI:Notify({ Title = title, Text = text, Duration = dur or 4 }) end)
+end
+
+local function snapshotConfig()
+    local t = {}
+    for _, k in ipairs(PERSIST_KEYS) do t[k] = Hub.Flags[k] end
+    return t
+end
+
+local function encodeConfig()
+    local ok, s = pcall(function() return HS:JSONEncode(snapshotConfig()) end)
+    if ok and type(s) == "string" then return s end
+    return ""
+end
+
+local function saveConfig(silent)
+    if Hub.Flags.ConfigLocked then
+        if not silent then notify("Config", "ล็อคคอนฟิกอยู่ — ปลดล็อคก่อนเซฟ", 4) end
+        return false
+    end
+    local s = encodeConfig()
+    local ok = pcall(function() writefile(CONFIG_PATH, s) end)
+    if ok then Hub.LastSnapshot = s end
+    if not silent then
+        notify("Config", ok and ("เซฟแล้ว: " .. CONFIG_PATH) or "เซฟไม่สำเร็จ (executor ไม่รับ writefile)", 4)
+    end
+    return ok
+end
+
+local function loadConfig(silent)
+    if not (isfile and readfile) then
+        if not silent then notify("Config", "executor ไม่รองรับ readfile", 4) end
+        return false
+    end
+    local data
+    local ok = pcall(function()
+        if not isfile(CONFIG_PATH) then return end
+        data = HS:JSONDecode(readfile(CONFIG_PATH))
+    end)
+    if not ok or type(data) ~= "table" then
+        if not silent then notify("Config", "ไม่พบไฟล์คอนฟิก / อ่านไม่ได้", 4) end
+        return false
+    end
+    local n = 0
+    for _, k in ipairs(PERSIST_KEYS) do
+        if data[k] ~= nil then Hub.Flags[k] = data[k] n += 1 end
+    end
+    Hub.LastSnapshot = encodeConfig()
+    if not silent then notify("Config", "โหลด " .. n .. " ค่าแล้ว", 4) end
+    return true
+end
+
+if Hub.Flags.AutoLoad then loadConfig(true) end
+
+-- ================= helpers =================
+local function press(btn)
+    if not btn then return false end
+    local n = 0
+    pcall(function()
+        if getconnections then
+            for _, c in next, getconnections(btn.Activated) do
+                if c.Enabled and pcall(c.Fire, c) then n += 1 end
+            end
+        end
+    end)
+    if n == 0 then
+        pcall(function() if firesignal then firesignal(btn.Activated) n = 1 end end)
+    end
+    return n > 0
+end
+
+local KEYCODES = { Enum.KeyCode.One, Enum.KeyCode.Two, Enum.KeyCode.Three, Enum.KeyCode.Four,
+                   Enum.KeyCode.Five, Enum.KeyCode.Six, Enum.KeyCode.Seven, Enum.KeyCode.Eight, Enum.KeyCode.Nine }
+
+local function pressSlotKey(index)
+    local code = KEYCODES[index]
+    if not (code and VIM) then return false end
+    return pcall(function()
+        VIM:SendKeyEvent(true, code, false, game)
+        task.wait(0.05)
+        VIM:SendKeyEvent(false, code, false, game)
+    end)
+end
+
+local function lobbyWorld()
+    local w = WS:FindFirstChild("NewWorlds") or WS:FindFirstChild("Worlds")
+    return w and w:FindFirstChild("Lobby")
+end
+
+local function queueFrame()
+    local lb = PG:FindFirstChild("Lobby")
+    return lb and lb:FindFirstChild("QueueFrame")
+end
+
+local function inMatch()
+    for _, name in ipairs({ "NewWorlds", "Worlds" }) do
+        local w = WS:FindFirstChild(name)
+        if w then
+            for _, c in ipairs(w:GetChildren()) do
+                if c.Name ~= "Lobby" then return c.Name end
+            end
+        end
+    end
+    return nil
+end
+
+local function alive()
+    local ch = LP.Character
+    local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+    return hum ~= nil and hum.Health > 0
+end
+
+-- ================= AFK FARM =================
+local function afkZonePart()
+    local lb = lobbyWorld()
+    local zd = lb and lb:FindFirstChild("ZoneDesign")
+    local farm = zd and zd:FindFirstChild("UPGRADED AFK FARM")
+    return farm and farm:FindFirstChild("AFKZone")
+end
+
+local function afkDist()
+    local zp = afkZonePart()
+    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    if not (zp and hrp) then return nil end
+    return (hrp.Position - zp.Position).Magnitude
+end
+
+local function inAfkZone()
+    local d = afkDist()
+    return d ~= nil and d < 15
+end
+
+local function afkCoinPerMin()
+    local tg = PG:FindFirstChild("Teleports")
+    local area = tg and tg:FindFirstChild("Lobby -> AFKArea", true)
+    local amt = area and area:FindFirstChild("CoinAmount")
+    local lbl = amt and amt:FindFirstChild("RewardAmount")
+    return lbl and lbl.Text or "?"
+end
+
+local function goAfkFarm(silent)
+    if inMatch() then
+        if not silent then notify("AFK Farm", "ต้องกลับล็อบบี้ก่อน (อยู่ในด่าน)", 4) end
+        return false
+    end
+    if inAfkZone() then
+        if not silent then notify("AFK Farm", "อยู่ในโซน AFK แล้ว", 4) end
+        return true
+    end
+    if os.clock() - Hub.LastAfkTp < 8 then return false end
+    Hub.LastAfkTp = os.clock()
+    local ok = false
+    if FW and FW.Network and FW.Network.Fire then
+        ok = pcall(function() FW.Network.Fire("TeleportToAFKArea") end)
+    end
+    if not ok then
+        local tg = PG:FindFirstChild("Teleports")
+        local area = tg and tg:FindFirstChild("Lobby -> AFKArea", true)
+        local t = area and area:FindFirstChild("Teleport")
+        local btn = t and t:FindFirstChild("Button")
+        if btn then ok = press(btn) end
+    end
+    if not silent then
+        notify("AFK Farm", ok and "ส่งคำสั่งวาร์ปไปโซน AFK แล้ว" or "วาร์ปไม่สำเร็จ", 4)
+    end
+    return ok
+end
+
+-- ================= ANTI-AFK =================
+local function afkPulse()
+    if not Hub.Running then return end
+    local used = {}
+    pcall(function()
+        VU:CaptureController()
+        VU:ClickButton2(Vector2.new(0, 0))
+        table.insert(used, "VU")
+    end)
+    pcall(function()
+        if mousemoverel then
+            mousemoverel(2, 0)
+            task.wait(0.02)
+            mousemoverel(-2, 0)
+            table.insert(used, "Mouse")
+        end
+    end)
+    if Hub.Flags.AfkUseCam then
+        pcall(function()
+            local cam = WS.CurrentCamera
+            if cam then
+                cam.CFrame = cam.CFrame * CFrame.Angles(0, math.rad(0.05), 0)
+                table.insert(used, "Cam")
+            end
+        end)
+    end
+    Hub.Afk.count += 1
+    Hub.Afk.last = os.clock()
+    Hub.Afk.backend = #used > 0 and table.concat(used, "+") or "none"
+end
+
+-- ================= MATCH / WALK =================
+local function scanLifts()
+    local out, group = {}, {}
+    local lb = lobbyWorld()
+    local ld = lb and lb:FindFirstChild("LiftDesign")
+    if not ld then return out end
+    for _, folder in ipairs(ld:GetChildren()) do
+        for _, tele in ipairs(folder:GetChildren()) do
+            if string.find(tele.Name, "Teleporter") then
+                local area, base
+                for _, d in ipairs(tele:GetDescendants()) do
+                    if not area and d.Name == "Area" and d:IsA("BasePart") then area = d end
+                    if not base and d.Name == "BasePart" and d:IsA("BasePart") then base = d end
+                end
+                if area then
+                    local disp = folder.Name
+                    local sg = base and base:FindFirstChild("StatusGui")
+                    local mn = sg and sg:FindFirstChild("MapName")
+                    if mn and mn.Text ~= "" then disp = mn.Text end
+                    group[disp] = group[disp] or {}
+                    table.insert(group[disp], { display = disp, area = area, tele = tele })
+                end
+            end
+        end
+    end
+    for _, list in pairs(group) do
+        table.sort(list, function(a, b) return a.tele.Name < b.tele.Name end)
+        for i, l in ipairs(list) do l.slot = i table.insert(out, l) end
+    end
+    return out
+end
+
+local function walkTo(goal, timeout)
+    local char = LP.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local hrp = char and char:FindFirstChild("HumanoidRootPart")
+    if not (hum and hrp) then return false end
+    Hub.CancelWalk = false
+    local path = PS:CreatePath({ AgentRadius = 2.5, AgentHeight = 5, AgentCanJump = true, AgentJumpHeight = 8, WaypointSpacing = 6 })
+    local wps
+    local ok = pcall(function() path:ComputeAsync(hrp.Position, goal) end)
+    if ok and path.Status == Enum.PathStatus.Success then wps = path:GetWaypoints()
+    else wps = { { Position = goal, Action = Enum.PathWaypointAction.Walk } } end
+    local deadline = os.clock() + (timeout or 90)
+    for _, wp in ipairs(wps) do
+        if Hub.CancelWalk or not Hub.Running or os.clock() > deadline then return false end
+        if wp.Action == Enum.PathWaypointAction.Jump then hum.Jump = true end
+        hum:MoveTo(wp.Position)
+        local stuck, lastPos, timer = 0, hrp.Position, 0
+        while true do
+            task.wait(0.1)
+            if Hub.CancelWalk or not Hub.Running then return false end
+            if not hrp.Parent or hum.Health <= 0 then return false end
+            if (hrp.Position - wp.Position).Magnitude < 3.5 then break end
+            timer += 0.1
+            stuck += 0.1
+            if timer >= 1 then
+                if (hrp.Position - lastPos).Magnitude < 0.8 then
+                    hum.Jump = true
+                    hum:MoveTo(wp.Position + Vector3.new(math.random(-3, 3), 0, math.random(-3, 3)))
+                end
+                lastPos = hrp.Position
+                timer = 0
+                if stuck > 8 then break end
+            end
+            if os.clock() > deadline then return false end
+        end
+    end
+    hum:MoveTo(goal)
+    local t = 0
+    while t < 6 do
+        task.wait(0.2)
+        t += 0.2
+        if (hrp.Position - goal).Magnitude < 5 then break end
+    end
+    return (hrp.Position - goal).Magnitude < 8
+end
+
+local function pressDifficulty(name)
+    local qf = queueFrame()
+    local sel = qf and qf:FindFirstChild("DifficultySelection")
+    local box = sel and sel:FindFirstChild("Selection")
+    local node = box and box:FindFirstChild(name or "Easy")
+    local btn = node and node:FindFirstChild("Button")
+    return press(btn)
+end
+
+local function pressStart()
+    local qf = queueFrame()
+    local btn = qf and qf:FindFirstChild("ReadyButton")
+    if not btn then return false end
+    local txt = tostring(btn.Text)
+    if txt == "Start" or txt == "Ready" or txt == "Waiting" then return press(btn) end
+    return false
+end
+
+-- ================= WAVE SPEED =================
+local function speedNode(mode)
+    local lb = PG:FindFirstChild("Lobby")
+    local qf = lb and lb:FindFirstChild("QueueFrame")
+    local ss = qf and qf:FindFirstChild("SpeedSelection")
+    local sel = ss and ss:FindFirstChild("Selection")
+    return sel and sel:FindFirstChild(mode .. "Speed")
+end
+
+local function speedLocked(mode)
+    local node = speedNode(mode)
+    local lk = node and node:FindFirstChild("Locked")
+    return lk ~= nil and lk.Visible == true
+end
+
+local function pressSpeed(mode, force)
+    mode = mode or "2x"
+    local pressed = 0
+    local node = speedNode(mode)
+    local btn = node and node:FindFirstChild("Button")
+    if btn and (force or not speedLocked(mode)) then
+        if press(btn) then pressed += 1 end
+    end
+    local lb = PG:FindFirstChild("Lobby")
+    local sv = lb and lb:FindFirstChild("SpeedVoting")
+    local vf = sv and sv:FindFirstChild("VotingFrame")
+    local box = vf and vf:FindFirstChild("VotingFrame")
+    local vnode = box and box:FindFirstChild(mode)
+    if vnode then
+        local vb = vnode:FindFirstChildWhichIsA("GuiButton", true)
+        if vb and press(vb) then pressed += 1 end
+    end
+    return pressed
+end
+
+local function goToMap()
+    if Hub.Busy then return false end
+    Hub.Busy = true
+    local ok, err = pcall(function()
+        local lifts = scanLifts()
+        local want, wantSlot = Hub.Flags.MapName, Hub.Flags.Slot or 1
+        local best
+        for _, l in ipairs(lifts) do
+            if l.display == want and l.slot == wantSlot then best = l break end
+        end
+        if not best then
+            for _, l in ipairs(lifts) do if l.display == want then best = l break end end
+        end
+        if not best then error("ไม่พบลิฟต์ด่าน " .. tostring(want)) end
+        pcall(function() UI:SetStatus("เดินไป: " .. best.display .. " #" .. best.slot) end)
+        walkTo(best.area.Position - Vector3.new(0, 8, 0), Hub.Flags.WalkTimeout or 90)
+        task.wait(0.5)
+        local qf, t = queueFrame(), 0
+        while t < 6 and not (qf and qf.Visible) do task.wait(0.2) t += 0.2 end
+        if qf and qf.Visible then
+            if Hub.Flags.SpeedAuto then pressSpeed(Hub.Flags.WaveSpeed or "2x") task.wait(0.4) end
+            if Hub.Flags.AutoDiff then pressDifficulty(Hub.Flags.Difficulty) task.wait(0.3) end
+            if Hub.Flags.AutoStart then pressStart() end
+        end
+    end)
+    Hub.Busy = false
+    return ok, err
+end
+
+-- ================= HOTBAR (โครงสร้างจริงจากเกม) =================
+local function hotbarSlots()
+    local out = {}
+    local mf = PG:FindFirstChild("MainFrames")
+    local bar = mf and mf:FindFirstChild("BottomBar")
+    local troops = bar and bar:FindFirstChild("Troops")
+    if not troops then return out end
+    for i = 1, 9 do
+        local slot = troops:FindFirstChild("Troop" .. i)
+        if slot then
+            local unitFrame, btn
+            for _, c in ipairs(slot:GetChildren()) do
+                if c:IsA("Frame") and not c:IsA("GuiButton") and c.Name ~= "Background" then
+                    unitFrame = c
+                    local b = c:FindFirstChild("InteractiveButton")
+                    if b and b:IsA("GuiButton") then btn = b end
+                end
+            end
+            local empty = (unitFrame == nil) or (unitFrame.Name == "TroopFrame")
+            out[#out + 1] = { index = i, id = unitFrame and unitFrame.Name or "?", btn = btn, empty = empty }
+        end
+    end
+    return out
+end
+
+-- ================= RANDOM UNIT (เวอร์ชันกันเตะ) =================
+local RAND = { lastPress = 0, lastIndex = nil, presses = 0,
+               winStart = 0, winCount = 0, pauseUntil = 0, lastEquip = 0, lastErr = "" }
+
+local function randBlocked()
+    if RAND.pauseUntil > os.clock() then return "พักชั่วคราว (กันแบน)" end
+    if not Hub.Flags.RandomUnit then return "ปิดอยู่" end
+    if not inMatch() then return "ต้องอยู่ในด่าน" end
+    if not alive() then return "ตัวละครตาย/ยังไม่เกิด" end
+    return nil
+end
+
+local function randomPickUnit(silent)
+    local why = randBlocked()
+    if why then
+        if not silent then notify("Random", why, 4) end
+        return nil
+    end
+    local now = os.clock()
+    local gap = math.max(2, Hub.Flags.RandomDelay or 3)
+    if now - RAND.lastPress < gap then return nil end
+
+    local list = {}
+    for _, s in ipairs(hotbarSlots()) do
+        if not s.empty and s.btn then list[#list + 1] = s end
+    end
+    if #list == 0 then
+        if not silent then notify("Random", "ไม่พบยูนิตใน hotbar", 4) end
+        return nil
+    end
+
+    -- ตัวกันแบน: จำกัดจำนวนครั้งต่อช่วงเวลา
+    if Hub.Flags.RandomSafe then
+        local win = math.max(10, Hub.Flags.RandomWindow or 20)
+        if now - RAND.winStart > win then
+            RAND.winStart = now
+            RAND.winCount = 0
+        end
+        if RAND.winCount >= math.max(2, Hub.Flags.RandomMaxPerWindow or 6) then
+            RAND.pauseUntil = now + math.max(5, Hub.Flags.RandomPause or 10)
+            RAND.winCount = 0
+            RAND.winStart = now
+            notify("Random", "กดถี่เกิน — พัก " .. tostring(Hub.Flags.RandomPause or 10) .. " วิ", 4)
+            return nil
+        end
+    end
+
+    local pick = list[math.random(1, #list)]
+    if Hub.Flags.RandomAvoidSame and #list > 1 and RAND.lastIndex then
+        for _ = 1, 10 do
+            if pick.index ~= RAND.lastIndex then break end
+            pick = list[math.random(1, #list)]
+        end
+    end
+
+    RAND.lastIndex = pick.index
+    RAND.lastPress = now
+    RAND.winCount += 1
+    RAND.presses += 1
+
+    -- กดปุ่มเท่านั้น (ไม่ยิงคีย์ปลอม เว้นแต่เปิดเอง + มีคีย์บอร์ดจริง)
+    local okPress = press(pick.btn)
+    if Hub.Flags.RandomUseKey and UIS.KeyboardEnabled then
+        task.wait(0.08)
+        pressSlotKey(pick.index)
+    end
+    if not silent then
+        pcall(function() UI:SetStatus("สุ่มช่อง " .. pick.index .. " : " .. tostring(pick.id)) end)
+    end
+    return okPress and pick or nil
+end
+
+local function randomEquipFromInventory(silent)
+    if not (FW and FW.Inventory and FW.Network and FW.PlrDataHandler) then
+        if not silent then notify("Equip", "โหลด MultiboxFramework ไม่สำเร็จ", 4) end
+        return false
+    end
+    local now = os.clock()
+    local gap = math.max(5, Hub.Flags.RandomEquipDelay or 8)
+    if now - RAND.lastEquip < gap then return false end
+    if inMatch() then
+        if not silent then notify("Equip", "สลับยูนิตได้เฉพาะในล็อบบี้", 4) end
+        return false
+    end
+    local okData, data = pcall(function() return FW.PlrDataHandler:GetLocalPlayerData() end)
+    if not okData or type(data) ~= "table" then return false end
+    local copies = {}
+    pcall(function() copies = FW.Inventory.GetAllCopies({ "Troops" }) end)
+    local equipped = {}
+    for _, uid in pairs(data.EquippedTroopIds or {}) do equipped[uid] = true end
+    local pool = {}
+    for _, c in ipairs(copies) do
+        local cat, item, uid = c[1], c[2], c[3]
+        if cat == "Troops" and uid and not equipped[uid] and FW.Inventory.GetItemConfig("Troops", item) then
+            pool[#pool + 1] = { uid = uid, item = item }
+        end
+    end
+    if #pool == 0 then
+        if not silent then notify("Equip", "ไม่มียูนิตว่างให้สลับ", 4) end
+        return false
+    end
+    local pick = pool[math.random(1, #pool)]
+    RAND.lastEquip = now
+    local okFire = pcall(function() FW.Network.Fire("ToggleEquipTroop", pick.uid) end)
+    if not silent then
+        notify("Equip", okFire and ("สุ่ม equip: " .. tostring(pick.item)) or "ยิง remote ไม่สำเร็จ", 4)
+    end
+    return okFire
+end
+
+-- ================= REWARDS =================
+local claimRemoteCd = 0
+
+local function isShown(g)
+    local cur, guard = g, 0
+    while cur and cur ~= PG and guard < 25 do
+        guard += 1
+        if cur:IsA("GuiObject") and not cur.Visible then return false end
+        cur = cur.Parent
+    end
+    return true
+end
+
+local function claimAdvent()
+    local ac = PG:FindFirstChild("AdventCalendarMenu")
+    local menu = ac and ac:FindFirstChild("Menu")
+    if not menu then return false end
+    local st = menu:FindFirstChild("StatusLabel")
+    if st and string.find(string.lower(st.Text or ""), "claimed", 1, true) then return false end
+    local btn = menu:FindFirstChild("ClaimButton")
+    if btn and btn.Visible then return press(btn) end
+    return false
+end
+
+local function claimAllRewards(silent)
+    local claimed, names = 0, {}
+    local now = os.clock()
+    if now - claimRemoteCd > 30 then
+        claimRemoteCd = now
+        local cp = RS:FindFirstChild("ChristmasPass")
+        local ca = cp and cp:FindFirstChild("ClaimAll")
+        if ca and pcall(function() ca:FireServer() end) then
+            claimed += 1
+            names[#names + 1] = "Pass"
+        end
+    end
+    if claimAdvent() then claimed += 1 names[#names + 1] = "Advent" end
+    local lb = PG:FindFirstChild("Lobby")
+    local roots = {}
+    if lb then
+        for _, n in ipairs({ "PlaytimeRewards", "QuestsFrame", "ChristmasPass", "SeasonPass", "RankedShop" }) do
+            local f = lb:FindFirstChild(n)
+            if f then roots[#roots + 1] = f end
+        end
+    end
+    for _, root in ipairs(roots) do
+        local wasVisible = root.Visible
+        pcall(function() root.Visible = true end)
+        for _, d in ipairs(root:GetDescendants()) do
+            if d:IsA("GuiButton") then
+                local nm = string.lower(d.Name)
+                local txt = d:IsA("TextButton") and string.lower(d.Text) or ""
+                local isClaim = string.find(nm, "claim", 1, true) or string.find(txt, "claim", 1, true)
+                local bad = string.find(nm, "skip", 1, true) or string.find(nm, "buy", 1, true)
+                    or string.find(nm, "purchase", 1, true) or string.find(nm, "robux", 1, true)
+                    or string.find(nm, "close", 1, true) or string.find(nm, "claimed", 1, true)
+                if isClaim and not bad and isShown(d) then
+                    if press(d) then
+                        claimed += 1
+                        names[#names + 1] = d.Name
+                        task.wait(0.08)
+                    end
+                end
+            end
+        end
+        pcall(function() root.Visible = wasVisible end)
+    end
+    if not silent and claimed > 0 then
+        notify("Rewards", "รับแล้ว " .. claimed .. " รายการ: " .. table.concat(names, ", "), 4)
+    end
+    return claimed, table.concat(names, ", ")
+end
+
+-- ================= EVENT XMAS =================
+local function christmasArea()
+    local lb = lobbyWorld()
+    return lb and lb:FindFirstChild("ChristmasArea")
+end
+
+local function eventPads()
+    local out = {}
+    local ca = christmasArea()
+    local lp = ca and ca:FindFirstChild("LiftPads")
+    if not lp then return out end
+    for _, pad in ipairs(lp:GetChildren()) do
+        local lift = pad:FindFirstChild("Lift")
+        local area = lift and lift:FindFirstChild("Area")
+        local base = lift and lift:FindFirstChild("BasePart")
+        local sg = base and base:FindFirstChild("StatusGui")
+        local mn = sg and sg:FindFirstChild("MapName")
+        if area and area:IsA("BasePart") then
+            local nm = (mn and mn.Text ~= "" and mn.Text) or pad.Name
+            out[nm] = { name = nm, area = area, pad = pad }
+        end
+    end
+    return out
+end
+
+local function eventTimerText()
+    local ca = christmasArea()
+    local sign = ca and ca:FindFirstChild("ChristmasEventTimerSign")
+    local lbl = sign and sign:FindFirstChild("TimerLabel", true)
+    return lbl and lbl.Text or "?"
+end
+
+local function goEventStage(stage, silent)
+    if Hub.Busy then return false end
+    if inMatch() then
+        if not silent then notify("Event", "อยู่ในด่านอยู่ — รอจบแมตช์ก่อน", 4) end
+        return false
+    end
+    local pad = eventPads()[stage]
+    if not pad then
+        if not silent then notify("Event", "ไม่พบด่านอีเว้นต์: " .. tostring(stage), 4) end
+        return false
+    end
+    Hub.Busy = true
+    local ok, err = pcall(function()
+        local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+        if not hrp then error("ไม่พบตัวละคร") end
+        pcall(function() UI:SetStatus("Event: " .. stage) end)
+        hrp.CFrame = CFrame.new(pad.area.Position + Vector3.new(0, 3, 0))
+        task.wait(1.2)
+        local qf, t = queueFrame(), 0
+        while t < 8 and not (qf and qf.Visible) do task.wait(0.2) t += 0.2 end
+        if qf and qf.Visible then
+            if Hub.Flags.SpeedAuto then pressSpeed(Hub.Flags.WaveSpeed or "2x") task.wait(0.3) end
+            if Hub.Flags.EventAutoStart then pressStart() end
+        end
+    end)
+    Hub.Busy = false
+    if not silent then
+        notify("Event", ok and ("เข้าคิว Gift Factory " .. stage .. " แล้ว") or ("ไม่สำเร็จ: " .. tostring(err)), 4)
+    end
+    return ok, err
+end
+
+local function goChristmasZone(silent)
+    local ca = christmasArea()
+    local hrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+    if not (ca and hrp) then
+        if not silent then notify("Event", "ไม่พบโซนอีเว้นต์", 4) end
+        return false
+    end
+    local anchor = ca:FindFirstChild("ChristmasShopZoneAndPad")
+    local part = anchor and anchor:FindFirstChild("ChristmasShopZone")
+    local pos = part and part.Position or Vector3.new(352, 12, 86.5)
+    hrp.CFrame = CFrame.new(pos + Vector3.new(0, 4, 0))
+    if not silent then notify("Event", "วาร์ปไปโซน Christmas แล้ว", 3) end
+    return true
+end
+
+local function passState()
+    local cp = RS:FindFirstChild("ChristmasPass")
+    if not cp then return nil end
+    local ok, st = pcall(function() return cp.GetState:InvokeServer() end)
+    if ok and type(st) == "table" then return st end
+    return nil
+end
+
+local function passSummary()
+    local st = passState()
+    if not st then return "โหลดสถานะไม่สำเร็จ" end
+    return string.format("Lv %s | XP %s/%s | KillTier %s | Kills %s",
+        tostring(st.Level), tostring(st.XP), tostring(st.MaxXP),
+        tostring(st.KillTier), tostring(st.ToiletKills))
+end
+
+local function claimPassTiers(silent)
+    local cp = RS:FindFirstChild("ChristmasPass")
+    local st = passState()
+    if not (cp and st) then return 0 end
+    local claimed = {}
+    for k, v in pairs(st.ClaimedTiers or {}) do
+        if type(k) == "number" then claimed[k] = true end
+        if type(v) == "number" then claimed[v] = true end
+    end
+    local lvl = tonumber(st.Level) or 0
+    local n = 0
+    for tier = 1, lvl do
+        if not claimed[tier] then
+            if pcall(function() cp.ClaimTier:FireServer(tier) end) then n += 1 end
+            task.wait(0.15)
+        end
+    end
+    if n == 0 then pcall(function() cp.ClaimAll:FireServer() end) end
+    if not silent and n > 0 then notify("Christmas Pass", "เคลม " .. n .. " tier", 4) end
+    return n
+end
+
+local function questId(q)
+    if type(q) ~= "table" then return nil end
+    return q.Id or q.QuestId or q.Key or q.Name or q.QuestName
+end
+
+local function questReady(q)
+    if type(q) ~= "table" then return false end
+    if q.Claimed == true or q.IsClaimed == true then return false end
+    local prog = q.Progress or q.Current or q.Amount or q.Value or 0
+    local goal = q.Goal or q.Target or q.Required or q.Max or q.Needed or 0
+    if type(prog) == "number" and type(goal) == "number" and goal > 0 then return prog >= goal end
+    return false
+end
+
+local function claimPassQuests(silent)
+    local cp = RS:FindFirstChild("ChristmasPass")
+    local st = passState()
+    if not (cp and st) then return 0 end
+    local n = 0
+    for _, cat in ipairs({ "Daily", "Weekly" }) do
+        local list = (cat == "Daily") and st.DailyQuests or st.WeeklyQuests
+        if type(list) == "table" then
+            for _, q in pairs(list) do
+                if questReady(q) then
+                    local id = questId(q)
+                    if id then
+                        if pcall(function() cp.ClaimQuest:FireServer(cat, id) end) then n += 1 end
+                        task.wait(0.2)
+                    end
+                end
+            end
+        end
+    end
+    if not silent and n > 0 then notify("Christmas Pass", "เคลมเควสต์ " .. n .. " อัน", 4) end
+    return n
+end
+
+function Hub.Stop()
+    Hub.Running = false
+    Hub.CancelWalk = true
+    for _, c in ipairs(Hub.Conns) do pcall(function() c:Disconnect() end) end
+    table.clear(Hub.Conns)
+    pcall(function() if Hub.Rec then Hub.Rec.stopAll() end end)
+    pcall(function() UI:Destroy() end)
+end
+
+UI:SetTitle("2K | Toilet Tower Defense")
+
+-- ================= UI =================
+local function buildMapOptions()
+    local list, seen = {}, {}
+    for _, l in ipairs(scanLifts()) do
+        if not seen[l.display] then seen[l.display] = true list[#list + 1] = l.display end
+    end
+    table.sort(list)
+    if #list == 0 then list = { "Toilet HQ", "Desert" } end
+    return list
+end
+
+local function buildEventOptions()
+    local list = {}
+    for name in pairs(eventPads()) do list[#list + 1] = name end
+    table.sort(list)
+    if #list == 0 then list = { "Easy", "Medium", "Hard", "Nightmare" } end
+    return list
+end
+
+local MAP_OPTIONS = buildMapOptions()
+local mapDefault = Hub.Flags.MapName
+local foundMap = false
+for _, m in ipairs(MAP_OPTIONS) do if m == mapDefault then foundMap = true end end
+if not foundMap then Hub.Flags.MapName = MAP_OPTIONS[1] mapDefault = MAP_OPTIONS[1] end
+
+local EVENT_OPTIONS = buildEventOptions()
+local evDefault = Hub.Flags.EventStage
+local evFound = false
+for _, m in ipairs(EVENT_OPTIONS) do if m == evDefault then evFound = true end end
+if not evFound then Hub.Flags.EventStage = EVENT_OPTIONS[1] evDefault = EVENT_OPTIONS[1] end
+
+-- ★ RANDOM UNIT (แก้แล้ว)
+local Rand = UI:Tab("RANDOM UNIT")
+local R1 = Rand:Section("สุ่มยูนิตใน hotbar (ปลอดภัย ไม่โดนเตะ)")
+R1:Label("กติกา: เฉพาะในด่าน • เว้นอย่างน้อย 2 วิ • จำกัด 6 ครั้ง/20 วิ")
+R1:Toggle({ Name = "สุ่มยูนิตอัตโนมัติ", Desc = "ปิดไว้ตอนอยู่ในล็อบบี้", Default = Hub.Flags.RandomUnit, Callback = function(v) Hub.Flags.RandomUnit = v end })
+R1:Slider({ Name = "สุ่มทุกกี่วินาที", Min = 2, Max = 30, Step = 1, Default = Hub.Flags.RandomDelay, Suffix = "s", Callback = function(v) Hub.Flags.RandomDelay = v end })
+R1:Toggle({ Name = "โหมดกันแบน (จำกัดอัตรา)", Desc = "แนะนำเปิดไว้ตลอด", Default = Hub.Flags.RandomSafe, Callback = function(v) Hub.Flags.RandomSafe = v end })
+R1:Slider({ Name = "สูงสุดกี่ครั้งต่อช่วง", Min = 2, Max = 20, Step = 1, Default = Hub.Flags.RandomMaxPerWindow, Callback = function(v) Hub.Flags.RandomMaxPerWindow = v end })
+R1:Slider({ Name = "ช่วงเวลานับ (วินาที)", Min = 10, Max = 120, Step = 5, Default = Hub.Flags.RandomWindow, Suffix = "s", Callback = function(v) Hub.Flags.RandomWindow = v end })
+R1:Slider({ Name = "พักเมื่อถี่เกิน (วินาที)", Min = 5, Max = 60, Step = 5, Default = Hub.Flags.RandomPause, Suffix = "s", Callback = function(v) Hub.Flags.RandomPause = v end })
+R1:Toggle({ Name = "หลีกเลี่ยงช่องเดิม", Default = Hub.Flags.RandomAvoidSame, Callback = function(v) Hub.Flags.RandomAvoidSame = v end })
+R1:Toggle({ Name = "ยิงคีย์ลัด 1-5 ด้วย (ปิดไว้ปลอดภัยสุด)", Default = Hub.Flags.RandomUseKey, Callback = function(v) Hub.Flags.RandomUseKey = v end })
+R1:Button({ Name = "สุ่ม 1 ครั้ง", Callback = function() randomPickUnit(false) end })
+R1:Button({ Name = "ดูสถานะ / ทำไมไม่ทำงาน", Callback = function()
+    local why = randBlocked()
+    notify("Random", (why or "พร้อมทำงาน") .. " | กดไปแล้ว " .. RAND.presses .. " ครั้ง | ช่องล่าสุด " .. tostring(RAND.lastIndex), 6)
+end })
+R1:Button({ Name = "ดูยูนิตใน hotbar", Callback = function()
+    local t = {}
+    for _, s in ipairs(hotbarSlots()) do
+        t[#t + 1] = s.index .. ":" .. (s.empty and "(ว่าง)" or tostring(s.id):sub(1, 8)) .. (s.btn and "" or "[ไม่มีปุ่ม]")
+    end
+    notify("Hotbar", #t > 0 and table.concat(t, ", ") or "ไม่พบ hotbar (ต้องอยู่ในด่าน)", 6)
+end })
+
+local R2 = Rand:Section("สุ่ม equip ในล็อบบี้ (ToggleEquipTroop)")
+R2:Label("ใช้ remote จริงของเกม — เว้นอย่างน้อย 5 วิ/ครั้ง")
+R2:Toggle({ Name = "สุ่ม equip อัตโนมัติ", Default = Hub.Flags.RandomLobbyEquip, Callback = function(v) Hub.Flags.RandomLobbyEquip = v end })
+R2:Slider({ Name = "สุ่ม equip ทุกกี่วินาที", Min = 5, Max = 60, Step = 1, Default = Hub.Flags.RandomEquipDelay, Suffix = "s", Callback = function(v) Hub.Flags.RandomEquipDelay = v end })
+R2:Button({ Name = "สุ่ม equip 1 ครั้ง", Callback = function() randomEquipFromInventory(false) end })
+
+-- EVENT TAB
+local EvTab = UI:Tab("EVENT XMAS")
+local E1 = EvTab:Section("ด่านอีเว้นต์ล่าสุด — Gift Factory")
+E1:Label("อีเว้นต์: Christmas | " .. eventTimerText())
+E1:Dropdown({ Name = "ด่านอีเว้นต์", Options = EVENT_OPTIONS, Default = evDefault, Callback = function(v) Hub.Flags.EventStage = v end })
+E1:Toggle({ Name = "วาร์ป+เข้าคิวด่านอีเว้นต์อัตโนมัติ", Default = Hub.Flags.AutoEvent, Callback = function(v) Hub.Flags.AutoEvent = v end })
+E1:Toggle({ Name = "กด Start อัตโนมัติ", Default = Hub.Flags.EventAutoStart, Callback = function(v) Hub.Flags.EventAutoStart = v end })
+E1:Button({ Name = "ไปด่านอีเว้นต์เดี๋ยวนี้", Callback = function() task.spawn(function() pcall(goEventStage, Hub.Flags.EventStage, false) end) end })
+E1:Button({ Name = "ไปโซนอีเว้นต์ (Christmas)", Callback = function() goChristmasZone(false) end })
+E1:Button({ Name = "รีเฟรชสถานะอีเว้นต์", Callback = function()
+    notify("Event", "ด่าน: " .. table.concat(buildEventOptions(), ", ") .. " | " .. eventTimerText(), 6)
+end })
+
+local E2 = EvTab:Section("Christmas Pass 2026")
+E2:Label("สถานะ: " .. passSummary())
+E2:Toggle({ Name = "เคลม tier อัตโนมัติ", Default = Hub.Flags.AutoPassClaim, Callback = function(v) Hub.Flags.AutoPassClaim = v end })
+E2:Toggle({ Name = "เคลมเควสต์อัตโนมัติ", Default = Hub.Flags.AutoPassQuests, Callback = function(v) Hub.Flags.AutoPassQuests = v end })
+E2:Slider({ Name = "เช็คทุกกี่วินาที", Min = 10, Max = 180, Step = 5, Default = Hub.Flags.PassInterval, Suffix = "s", Callback = function(v) Hub.Flags.PassInterval = v end })
+E2:Button({ Name = "เคลม Pass ทั้งหมดเดี๋ยวนี้", Callback = function()
+    task.spawn(function()
+        local a = claimPassTiers(false)
+        local b = claimPassQuests(false)
+        notify("Christmas Pass", "tier " .. a .. " | เควสต์ " .. b, 5)
+    end)
+end })
+E2:Button({ Name = "ดูสถานะ Pass", Callback = function() notify("Christmas Pass", passSummary(), 6) end })
+
+-- AFK TAB
+local AfkTab = UI:Tab("AFK")
+local A1 = AfkTab:Section("ANTI-AFK")
+A1:Toggle({ Name = "เปิด Anti-AFK", Default = Hub.Flags.AntiAFK, Callback = function(v) Hub.Flags.AntiAFK = v end })
+A1:Slider({ Name = "ยิงทุกกี่วินาที", Min = 20, Max = 300, Step = 5, Default = Hub.Flags.AfkInterval, Suffix = "s", Callback = function(v) Hub.Flags.AfkInterval = v end })
+A1:Toggle({ Name = "ขยับกล้องด้วย (เบา ๆ)", Default = Hub.Flags.AfkUseCam, Callback = function(v) Hub.Flags.AfkUseCam = v end })
+A1:Button({ Name = "ยิงทดสอบเดี๋ยวนี้", Callback = function()
+    afkPulse()
+    notify("AFK", "pulse #" .. Hub.Afk.count .. " backend=" .. Hub.Afk.backend, 4)
+end })
+
+local A2 = AfkTab:Section("AFK FARM ในเกม")
+A2:Label("โซน: UPGRADED AFK FARM | รางวัล: " .. afkCoinPerMin() .. "/min")
+A2:Toggle({ Name = "วาร์ปไปโซน AFK อัตโนมัติ", Default = Hub.Flags.AfkAutoJoin, Callback = function(v) Hub.Flags.AfkAutoJoin = v end })
+A2:Toggle({ Name = "ดึงกลับโซนถ้าหลุด", Default = Hub.Flags.AfkReturn, Callback = function(v) Hub.Flags.AfkReturn = v end })
+A2:Button({ Name = "ไป AFK Farm เดี๋ยวนี้", Callback = function() goAfkFarm(false) end })
+A2:Button({ Name = "เช็คระยะถึงโซน", Callback = function()
+    local d = afkDist()
+    notify("AFK Farm", d and ("ห่าง " .. string.format("%.1f", d) .. " studs | " .. afkCoinPerMin() .. "/min") or "ไม่พบโซน/ตัวละคร", 5)
+end })
+
+-- MATCH SETUP
+local MatchTab = UI:Tab("MATCH SETUP")
+local MS = MatchTab:Section("เลือกด่าน (เดินไป ไม่ TP)")
+MS:Dropdown({ Name = "ด่าน", Options = MAP_OPTIONS, Default = mapDefault, Callback = function(v) Hub.Flags.MapName = v end })
+MS:Slider({ Name = "สล็อตลิฟต์ (1-4)", Min = 1, Max = 4, Step = 1, Default = Hub.Flags.Slot, Callback = function(v) Hub.Flags.Slot = v end })
+MS:Button({ Name = "เดินไปด่านที่เลือก", Callback = function() task.spawn(function() pcall(goToMap) end) end })
+MS:Button({ Name = "Refresh รายชื่อด่าน", Callback = function() notify("Refresh", table.concat(buildMapOptions(), ", "), 6) end })
+MS:Button({ Name = "หยุดเดิน", Callback = function() Hub.CancelWalk = true end })
+
+local DS = MatchTab:Section("ความยาก + Start")
+DS:Dropdown({ Name = "ความยาก", Options = { "Easy", "Hard" }, Default = Hub.Flags.Difficulty, Callback = function(v) Hub.Flags.Difficulty = v end })
+DS:Toggle({ Name = "เลือกความยากอัตโนมัติ", Default = Hub.Flags.AutoDiff, Callback = function(v) Hub.Flags.AutoDiff = v end })
+DS:Toggle({ Name = "กด Start อัตโนมัติ", Default = Hub.Flags.AutoStart, Callback = function(v) Hub.Flags.AutoStart = v end })
+DS:Toggle({ Name = "เดินไปเองวนซ้ำ", Default = Hub.Flags.AutoWalk, Callback = function(v) Hub.Flags.AutoWalk = v end })
+
+local SS = MatchTab:Section("สปีดคลื่น")
+SS:Dropdown({ Name = "สปีดที่ต้องการ", Options = { "1x", "2x", "3x" }, Default = Hub.Flags.WaveSpeed, Callback = function(v) Hub.Flags.WaveSpeed = v end })
+SS:Toggle({ Name = "เปิดสปีดคลื่นอัตโนมัติ", Default = Hub.Flags.SpeedAuto, Callback = function(v) Hub.Flags.SpeedAuto = v end })
+SS:Button({ Name = "กดสปีดเดี๋ยวนี้", Callback = function()
+    local n = pressSpeed(Hub.Flags.WaveSpeed or "2x")
+    if n > 0 then notify("Speed", "กด " .. tostring(Hub.Flags.WaveSpeed) .. " แล้ว", 3)
+    elseif speedLocked(Hub.Flags.WaveSpeed or "2x") then notify("Speed", "ถูกล็อค (Endless Rank 10)", 5)
+    else notify("Speed", "ยังไม่เจอปุ่ม (ต้องอยู่หน้าคิว)", 4) end
+end })
+
+-- AUTO FARM
+local Farm = UI:Tab("AUTO FARM")
+local F1 = Farm:Section("IN MATCH")
+F1:Toggle({ Name = "Auto Skip Wave", Default = Hub.Flags.AutoSkip, Callback = function(v) Hub.Flags.AutoSkip = v end })
+F1:Toggle({ Name = "Auto Claim / Collect", Default = Hub.Flags.AutoCollect, Callback = function(v) Hub.Flags.AutoCollect = v end })
+
+-- REWARDS
+local RewTab = UI:Tab("REWARDS")
+local RSec = RewTab:Section("รับรางวัลทั้งหมด")
+RSec:Toggle({ Name = "รับรางวัลอัตโนมัติ", Default = Hub.Flags.AutoClaimAll, Callback = function(v) Hub.Flags.AutoClaimAll = v end })
+RSec:Slider({ Name = "เช็คทุกกี่วินาที", Min = 4, Max = 120, Step = 1, Default = Hub.Flags.ClaimInterval, Suffix = "s", Callback = function(v) Hub.Flags.ClaimInterval = v end })
+RSec:Button({ Name = "รับทั้งหมดเดี๋ยวนี้", Callback = function() task.spawn(function() pcall(claimAllRewards, false) end) end })
+
+-- CONFIG
+local CfgTab = UI:Tab("CONFIG")
+local CS = CfgTab:Section("เซฟ / โหลด / ล็อค")
+CS:Toggle({ Name = "โหลดคอนฟิกเดิมอัตโนมัติ", Desc = CONFIG_PATH, Default = Hub.Flags.AutoLoad, Callback = function(v) Hub.Flags.AutoLoad = v end })
+CS:Toggle({ Name = "ล็อคคอนฟิกเดิม (ห้ามเซฟทับ)", Default = Hub.Flags.ConfigLocked, Callback = function(v) Hub.Flags.ConfigLocked = v end })
+CS:Toggle({ Name = "เซฟอัตโนมัติเมื่อค่าเปลี่ยน", Default = Hub.Flags.AutoSave, Callback = function(v) Hub.Flags.AutoSave = v end })
+CS:Button({ Name = "เซฟคอนฟิก", Callback = function() saveConfig(false) end })
+CS:Button({ Name = "โหลดคอนฟิกตอนนี้", Callback = function() loadConfig(false) end })
+CS:Button({ Name = "ล้างไฟล์คอนฟิก", Callback = function()
+    if Hub.Flags.ConfigLocked then return notify("Config", "ล็อคอยู่ ปลดล็อคก่อน", 4) end
+    local ok = pcall(function() if delfile and isfile and isfile(CONFIG_PATH) then delfile(CONFIG_PATH) end end)
+    Hub.LastSnapshot = ""
+    notify("Config", ok and "ลบไฟล์แล้ว" or "ลบไม่สำเร็จ", 4)
+end })
+
+-- RECORDER
+local RecTab = UI:Tab("RECORDER")
+local okRec, Rec = pcall(function() return loadstring(game:HttpGet("https://ai.zeinstore.xyz/recorder.luau"))() end)
+Hub.Rec = okRec and Rec or nil
+local RC = RecTab:Section("อัด/รีเพลย์")
+RC:Button({ Name = "เริ่มอัด", Callback = function()
+    if not Hub.Rec then return notify("Recorder", "โหลดไม่สำเร็จ", 4) end
+    Hub.Rec.start() notify("Recorder", "กำลังอัด ทำ action 1 รอบ", 4)
+end })
+RC:Button({ Name = "หยุดอัด", Callback = function() if Hub.Rec then Hub.Rec.pause() notify("Recorder", "หยุดอัดแล้ว", 3) end end })
+RC:Slider({ Name = "Replay Rate (calls/sec)", Min = 1, Max = 8, Step = 1, Default = Hub.Flags.ReplayRate, Callback = function(v) Hub.Flags.ReplayRate = v end })
+RC:Slider({ Name = "Replay Interval", Min = 0.2, Max = 3, Step = 0.1, Default = Hub.Flags.ReplayGap, Suffix = "s", Callback = function(v) Hub.Flags.ReplayGap = v end })
+RC:Toggle({ Name = "ฟาร์มวนซ้ำ (Replay Loop)", Default = false, Callback = function(on)
+    if not Hub.Rec then return end
+    if on then pcall(function() Hub.Rec.loop(Hub.Rec.log, { interval = Hub.Flags.ReplayGap or 0.5, perCall = 0.05, rate = Hub.Flags.ReplayRate or 4 }) end)
+    else pcall(function() Hub.Rec.stopAll() end) end
+end })
+
+-- PLAYER
+local PTab = UI:Tab("PLAYER")
+local P1 = PTab:Section("CHARACTER")
+P1:Slider({ Name = "WalkSpeed", Min = 16, Max = 200, Step = 1, Default = Hub.Flags.WalkSpeed, Callback = function(v) Hub.Flags.WalkSpeed = v end })
+
+-- ================= LOOPS =================
+task.spawn(function()
+    while Hub.Running do
+        if Hub.Flags.AntiAFK then
+            local interval = math.max(20, Hub.Flags.AfkInterval or 45)
+            if (os.clock() - Hub.Afk.last) >= interval then afkPulse() end
+        end
+        task.wait(1)
+    end
+end)
+
+task.spawn(function()
+    while Hub.Running do
+        if (Hub.Flags.AfkAutoJoin or Hub.Flags.AfkReturn) and not Hub.Busy and alive() then
+            if not inMatch() and not inAfkZone() then pcall(goAfkFarm, true) end
+        end
+        task.wait(6)
+    end
+end)
+
+task.spawn(function()
+    while Hub.Running do
+        if Hub.Flags.AutoEvent and not Hub.Busy and not inMatch() then
+            local qf = queueFrame()
+            if not (qf and qf.Visible) then pcall(goEventStage, Hub.Flags.EventStage, true) end
+        end
+        task.wait(4)
+    end
+end)
+
+task.spawn(function()
+    while Hub.Running do
+        if Hub.Flags.AutoPassClaim then pcall(claimPassTiers, true) end
+        if Hub.Flags.AutoPassQuests then pcall(claimPassQuests, true) end
+        task.wait(math.max(10, Hub.Flags.PassInterval or 25))
+    end
+end)
+
+task.spawn(function()
+    while Hub.Running do
+        if Hub.Flags.AutoWalk and not Hub.Busy then
+            local qf = queueFrame()
+            if not inMatch() and not (qf and qf.Visible) then pcall(goToMap) end
+        end
+        if Hub.Flags.AutoStart and not Hub.Busy then
+            local qf = queueFrame()
+            if qf and qf.Visible then pcall(pressStart) end
+        end
+        task.wait(3)
+    end
+end)
+
+task.spawn(function()
+    while Hub.Running do
+        if Hub.Flags.SpeedAuto then
+            local mode = Hub.Flags.WaveSpeed or "2x"
+            local qf = queueFrame()
+            if qf and qf.Visible then
+                if not speedLocked(mode) then pressSpeed(mode) end
+            elseif inMatch() then pressSpeed(mode) end
+        end
+        task.wait(2)
+    end
+end)
+
+local function findVisibleButton(words, maxDepth)
+    local found
+    local function scan(g, d)
+        if found or d > (maxDepth or 7) then return end
+        for _, c in ipairs(g:GetChildren()) do
+            if found then return end
+            if c:IsA("TextButton") and c.Visible then
+                local t = string.lower(c.Text)
+                local nm = string.lower(c.Name)
+                for _, w in ipairs(words) do
+                    if string.find(t, w, 1, true) or string.find(nm, w, 1, true) then found = c return end
+                end
+            end
+            if c:IsA("GuiObject") then scan(c, d + 1) end
+        end
+    end
+    scan(PG, 0)
+    return found
+end
+
+task.spawn(function()
+    while Hub.Running do
+        if inMatch() then
+            if Hub.Flags.AutoSkip then
+                local b = findVisibleButton({ "skip" })
+                if b then pcall(press, b) end
+            end
+            if Hub.Flags.AutoCollect then
+                local b = findVisibleButton({ "claim", "collect" })
+                if b then pcall(press, b) end
+            end
+        end
+        task.wait(1)
+    end
+end)
+
+task.spawn(function()
+    while Hub.Running do
+        if Hub.Flags.AutoClaimAll then
+            local ok, n, txt = pcall(claimAllRewards, true)
+            if ok and n and n > 0 then pcall(function() UI:SetStatus("รับรางวัล: " .. tostring(txt)) end) end
+            task.wait(math.max(4, Hub.Flags.ClaimInterval or 8))
+        else
+            task.wait(1)
+        end
+    end
+end)
+
+task.spawn(function()
+    while Hub.Running do
+        task.wait(5)
+        if Hub.Flags.AutoSave and not Hub.Flags.ConfigLocked then
+            local s = encodeConfig()
+            if s ~= "" and s ~= Hub.LastSnapshot then
+                if pcall(function() writefile(CONFIG_PATH, s) end) then Hub.LastSnapshot = s end
+            end
+        end
+    end
+end)
+
+-- ★ RANDOM UNIT loop (แก้แล้ว: เช็ค inMatch + gap + rate limit)
+task.spawn(function()
+    while Hub.Running do
+        if Hub.Flags.RandomUnit then
+            pcall(randomPickUnit, true)
+            task.wait(0.5)
+        else
+            task.wait(0.5)
+        end
+    end
+end)
+
+task.spawn(function()
+    while Hub.Running do
+        if Hub.Flags.RandomLobbyEquip and not inMatch() then
+            pcall(randomEquipFromInventory, true)
+        end
+        task.wait(2)
+    end
+end)
+
+-- ★ KICK GUARD: ถ้าหลุดจากเกม ให้หยุดทุก loop กันยิงซ้ำตอน reconnect
+task.spawn(function()
+    while Hub.Running do
+        if LP.Parent == nil then
+            Hub.Running = false
+            break
+        end
+        task.wait(1)
+    end
+end)
+
+UI:Toggle(true)
